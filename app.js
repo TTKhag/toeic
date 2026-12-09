@@ -1,9 +1,10 @@
 import { VOCAB, P5, P2, P34, P7, TIPS } from "./data.js";
+import { FAMILY, SUFFIX_HINT } from "./family.js";
 import { fmt, addDays, dayIndex, shuffle, estimate, nextVocab, pickUnits, planForDay, taskDone, dayDone, dayProgress, streak } from "./logic.js";
 
 /* ---------- state ---------- */
 const KEY = "toeic30_v1";
-const def = () => ({ start: fmt(new Date()), vocab: {}, q: {}, err: {}, tags: {}, days: {}, mocks: [], custom: { vocab: [], p5: [], p2: [] }, set: { rate: 0.9, vM: "", vW: "", once: false } });
+const def = () => ({ start: fmt(new Date()), vocab: {}, q: {}, err: {}, tags: {}, days: {}, mocks: [], custom: { vocab: [], p5: [], p2: [] }, set: { rate: 0.9, vM: "", vW: "", once: false, accents: true, useFiles: true } });
 let S = load();
 function load() {
   try { const r = JSON.parse(localStorage.getItem(KEY)); if (r && typeof r === "object") { const d = def(); return { ...d, ...r, custom: { ...d.custom, ...(r.custom || {}) }, set: { ...d.set, ...(r.set || {}) } }; } } catch (e) { /* ignore */ }
@@ -29,34 +30,66 @@ function bump(key, n = 1) { const d = dayCounters(); d[key] = (d[key] || 0) + n;
 let cleanup = () => {};
 function stopAll() { stopSpeak(); cleanup(); cleanup = () => {}; }
 
-/* ---------- text-to-speech (no audio files needed) ---------- */
+/* ---------- listening audio: recorded files (optional) → neural voices → default voices ---------- */
 let voices = [];
-if ("speechSynthesis" in window) { const lv = () => { voices = speechSynthesis.getVoices().filter((v) => /^en/i.test(v.lang)); }; lv(); speechSynthesis.addEventListener("voiceschanged", () => { lv(); if (location.hash === "#settings" && !$("#app").querySelector("#qs")) route(); }); }
-let ttsToken = 0;
-function stopSpeak() { ttsToken++; if ("speechSynthesis" in window) speechSynthesis.cancel(); }
-function pickVoice(role) {
-  const want = role === "M" ? S.set.vM : role === "W" ? S.set.vW : "";
-  let v = voices.find((x) => x.name === want);
-  if (v) return v;
-  const male = /david|mark|james|george|guy|daniel|alex|fred|ryan|male(?!.*female)/i, female = /zira|samantha|susan|hazel|aria|jenny|karen|moira|victoria|libby|female/i;
-  if (role === "M") v = voices.find((x) => male.test(x.name));
-  if (role === "W") v = voices.find((x) => female.test(x.name));
-  return v || voices.find((x) => /en-US/i.test(x.lang)) || voices[0];
+const NEURAL = /natural|neural|online/i;
+const MALE = /guy|ryan|william|liam|mitchell|connor|clark|james|davis|brian|eric|roger|steffan|christopher|thomas|david|mark|george|daniel|alex|fred|\bmale\b/i;
+const FEMALE = /aria|jenny|sonia|libby|natasha|clara|emily|michelle|ana\b|zira|samantha|susan|hazel|karen|moira|victoria|jane|nancy|sara|female/i;
+const ACCENTS = { "en-US": "Mỹ", "en-GB": "Anh", "en-AU": "Úc", "en-CA": "Canada" };
+const vlang = (v) => v.lang.replace("_", "-");
+if ("speechSynthesis" in window) {
+  const lv = () => { voices = speechSynthesis.getVoices().filter((v) => /^en/i.test(v.lang)); };
+  lv();
+  speechSynthesis.addEventListener("voiceschanged", () => { lv(); if (location.hash === "#settings") route(); });
 }
-function speak(lines, onEnd) {
+let ttsToken = 0, curAudio = null;
+function stopSpeak() {
+  ttsToken++;
+  if (curAudio) { curAudio.pause(); curAudio = null; }
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+}
+const vrank = (v) => (NEURAL.test(v.name) ? 2 : 0) + (/google/i.test(v.name) ? 1 : 0);
+function voiceFor(role, accent) {
+  const manual = role === "M" ? S.set.vM : S.set.vW, mv = manual && voices.find((x) => x.name === manual);
+  if (mv) return mv;
+  let pool = accent ? voices.filter((v) => vlang(v) === accent) : voices;
+  if (!pool.length) pool = voices;
+  const want = role === "M" ? MALE : FEMALE, other = role === "M" ? FEMALE : MALE;
+  let c = pool.filter((v) => want.test(v.name) && !(role === "M" && /female/i.test(v.name)));
+  if (!c.length) c = pool.filter((v) => !other.test(v.name));
+  if (!c.length) c = pool;
+  return c.slice().sort((a, b) => vrank(b) - vrank(a))[0];
+}
+/** TOEIC uses US, UK, Australian and Canadian accents – rotate between whatever the browser offers. */
+function pickAccent() {
+  const av = Object.keys(ACCENTS).filter((a) => voices.some((v) => vlang(v) === a));
+  if (!av.length) return null;
+  return S.set.accents ? av[Math.floor(Math.random() * av.length)] : av.includes("en-US") ? "en-US" : av[0];
+}
+function speak(lines, onEnd, accent) {
   if (!("speechSynthesis" in window)) { toast("Trình duyệt không hỗ trợ đọc giọng nói. Hãy dùng Chrome hoặc Edge."); return; }
   stopSpeak();
-  const tk = ttsToken; let k = 0;
+  const tk = ttsToken, vM = voiceFor("M", accent), vW = voiceFor("W", accent), same = vM === vW;
+  let k = 0;
   const next = () => {
     if (tk !== ttsToken) return;
     if (k >= lines.length) { onEnd && onEnd(); return; }
-    const l = lines[k++], u = new SpeechSynthesisUtterance(l.t), v = pickVoice(l.v);
-    if (v) { u.voice = v; u.lang = v.lang; } else u.lang = "en-US";
-    u.rate = S.set.rate; u.pitch = l.v === "M" ? 0.85 : l.v === "W" ? 1.12 : 1;
+    const l = lines[k++], u = new SpeechSynthesisUtterance(l.t), v = l.v === "M" ? vM : vW;
+    if (v) { u.voice = v; u.lang = v.lang; } else u.lang = accent || "en-US";
+    u.rate = S.set.rate;
+    u.pitch = same ? (l.v === "M" ? 0.85 : 1.12) : 1; // only fake a second speaker when both roles share one voice
     u.onend = () => setTimeout(next, l.p ?? 400); u.onerror = () => setTimeout(next, 0);
     speechSynthesis.speak(u);
   };
   next();
+}
+/** Play a real recording ./audio/<unitId>.mp3 if it exists; otherwise call onFail (→ synthetic voices). */
+function playFile(url, onEnd, onFail) {
+  stopSpeak();
+  const a = new Audio(url); let failed = false;
+  const fail = () => { if (failed) return; failed = true; curAudio = null; onFail(); };
+  a.addEventListener("error", fail); a.addEventListener("ended", () => { curAudio = null; onEnd(); });
+  curAudio = a; a.play().catch(fail);
 }
 
 /* ---------- content → "units" (1 unit = what is answered together) ---------- */
@@ -74,7 +107,10 @@ const unitsP34 = () => P34.map((s, i) => ({
 }));
 const unitsP7 = () => P7.map((p, i) => ({ id: "p7-" + i, kind: "p7", passage: p, qs: p.q.map((r, j) => mkQ(`p7-${i}-${j}`, r, "Part 7")) }));
 const allUnits = () => [...unitsP2(), ...unitsP34(), ...unitsP5(), ...unitsP7()];
-const vocabAll = () => [...VOCAB, ...S.custom.vocab].map((l) => { const [w, pos, vi, ex] = l.split("|"); return { w, pos, vi, ex }; }).filter((c) => c.w && c.vi);
+const POSVI = { n: "Danh từ", v: "Động từ", adj: "Tính từ", adv: "Trạng từ" };
+const parseFam = (str) => (str || "").split(";").map((p) => { const m = p.match(/^(n|v|adj|adv):([^=]+)=(.+)$/); return m ? { pos: m[1], f: m[2].trim(), vi: m[3].trim() } : null; }).filter(Boolean);
+const vocabAll = () => [...VOCAB, ...S.custom.vocab].map((l) => { const [w, pos, vi, ex, fam] = l.split("|"); return { w, pos, vi, ex, fam: parseFam(fam || FAMILY[w]) }; }).filter((c) => c.w && c.vi);
+const famHtml = (c, withSay) => c.fam.length ? `<div class="fam"><b>Họ từ</b>${c.fam.map((x) => `<div class="frow"><span class="chip ${x.pos}">${POSVI[x.pos]}</span><b ${x.f.toLowerCase() === c.w.toLowerCase() ? 'class="hw"' : ""}>${esc(x.f)}</b> <span class="mut">${esc(x.vi)}</span>${withSay ? ` <button class="sec sm" data-say="${esc(x.f)}" aria-label="Nghe ${esc(x.f)}">🔊</button>` : ""}</div>`).join("")}<div class="mut hint">${esc(SUFFIX_HINT)}</div></div>` : "";
 
 const unitInfo = (u) => {
   const st = u.qs.map((q) => S.q[q.id]).filter(Boolean);
@@ -106,11 +142,12 @@ function runSession(cfg) {
 
   function draw() {
     const u = units[i]; graded = false; committed = false; plays = 0;
+    const accent = pickAccent(), narr = Math.random() < 0.5 ? "M" : "W";
     u.qs.forEach((q) => { if (!q.ord) q.ord = shuffle(q.opts.map((_, k) => k)); });
     const hasAudio = !!u.audio;
     app.innerHTML = `<div class="card"><div class="row sp"><h2>${esc(cfg.title)} · ${i + 1}/${units.length}</h2>${exam ? `<span class="timer" id="timer">${mmss(left)}</span>` : ""}</div>
       <div class="bar"><i style="width:${(i / units.length) * 100}%"></i></div>
-      ${hasAudio ? `<div class="row" style="margin-top:10px"><button id="play">▶ Nghe</button><span class="mut" id="pinfo">${exam || S.set.once ? "Chỉ nghe 1 lần như thi thật" : "Có thể nghe lại"}</span></div>` : ""}
+      ${hasAudio ? `<div class="row" style="margin-top:10px"><button id="play">▶ Nghe</button><span class="mut" id="pinfo">${exam || S.set.once ? "Chỉ nghe 1 lần như thi thật" : "Có thể nghe lại"}${accent ? ` · giọng ${ACCENTS[accent]}` : ""}</span></div>` : ""}
       ${u.passage ? `<div class="passage"><b>${esc(u.passage.title)}</b>\n\n${esc(u.passage.body)}</div>` : ""}
       <div id="qs">${u.qs.map((q, qi) => `<div class="q" data-qi="${qi}">${hasAudio && u.hide ? "" : `<div class="stem">${esc(q.stem)}</div>`}
         ${q.ord.map((o, k) => `<label class="opt"><input type="radio" name="q${qi}" value="${k}"><span class="ltr">${L4[k]}</span><span class="otxt ${u.hide ? "hid" : ""}">${esc(q.opts[o])}</span></label>`).join("")}
@@ -122,8 +159,9 @@ function runSession(cfg) {
       btn.addEventListener("click", () => {
         if ((exam || S.set.once) && plays >= 1) { toast("Chế độ 1 lần nghe: không thể nghe lại."); return; }
         plays++; btn.textContent = "🔊 Đang phát…"; btn.disabled = true;
-        const lines = typeof u.audio === "function" ? u.audio(u.qs[0].ord) : u.audio;
-        speak(lines, () => { btn.disabled = false; btn.textContent = "↻ Nghe lại"; if ((exam || S.set.once)) btn.disabled = true; });
+        const lines = (typeof u.audio === "function" ? u.audio(u.qs[0].ord) : u.audio).map((l) => ({ ...l, v: l.v === "N" ? narr : l.v }));
+        const done = () => { btn.disabled = false; btn.textContent = "↻ Nghe lại"; if (exam || S.set.once) btn.disabled = true; };
+        if (u.kind === "p34" && S.set.useFiles) playFile(`./audio/${u.id}.mp3`, done, () => speak(lines, done, accent)); else speak(lines, done, accent);
       });
     }
     $("#go", app).addEventListener("click", () => { if (exam) { commit(); next(); } else if (!graded) grade(); else next(); });
@@ -207,11 +245,11 @@ function startVocab() {
     if (!queue.length) { app.innerHTML = `<div class="card"><h1>Hoàn thành!</h1><p>Đã xử lý ${counted.size} thẻ, nhớ được ${known}.</p><div class="row"><a class="btn" href="#home">Về tổng quan</a><a class="btn sec" href="#vocab">Trang từ vựng</a></div></div>`; return; }
     const c = queue[0];
     app.innerHTML = `<div class="card flash"><div class="mut">Còn ${queue.length} thẻ (tổng ${total})</div><div class="w">${esc(c.w)}</div><div class="mut">${esc(c.pos)}</div>
-      <p><button class="sec" id="s1">🔊 Nghe từ</button></p><div id="back" style="display:none"><h2>${esc(c.vi)}</h2><p><i>${esc(c.ex)}</i> <button class="sec" id="s2">🔊</button></p>
+      <p><button class="sec" id="s1">🔊 Nghe từ</button></p><div id="back" style="display:none"><h2>${esc(c.vi)}</h2><p><i>${esc(c.ex)}</i> <button class="sec" id="s2">🔊</button></p>${famHtml(c, true)}
       <div class="row" style="justify-content:center"><button class="dng" id="no">Chưa nhớ</button><button id="yes">Nhớ rồi</button></div></div>
       <p><button id="flip">Xem nghĩa</button></p></div>`;
-    $("#s1").onclick = () => speak([{ t: c.w, v: "W" }]); const s2 = $("#s2"); if (s2) s2.onclick = () => speak([{ t: c.ex, v: "W" }]);
-    $("#flip").onclick = (e) => { $("#back").style.display = "block"; e.target.remove(); const b2 = $("#s2"); if (b2) b2.onclick = () => speak([{ t: c.ex, v: "W" }]); };
+    $("#s1").onclick = () => speak([{ t: c.w, v: "W" }], undefined, "en-US"); const s2 = $("#s2"); if (s2) s2.onclick = () => speak([{ t: c.ex, v: "W" }], undefined, "en-US");
+    $("#flip").onclick = (e) => { $("#back").style.display = "block"; e.target.remove(); const b2 = $("#s2"); if (b2) b2.onclick = () => speak([{ t: c.ex, v: "W" }], undefined, "en-US"); $$("[data-say]").forEach((b) => (b.onclick = () => speak([{ t: b.dataset.say, v: "W" }], undefined, "en-US"))); };
     const ans = (ok) => {
       const isNew = !S.vocab[c.w]; S.vocab[c.w] = nextVocab(S.vocab[c.w], ok, today());
       if (isNew) day.vocabNew = (day.vocabNew || 0) + 1;
@@ -268,7 +306,7 @@ const views = {
     const all = vocabAll(), t = today(), dueN = all.filter((c) => S.vocab[c.w] && S.vocab[c.w].due <= t).length, newN = all.filter((c) => !S.vocab[c.w]).length, known = Object.values(S.vocab).filter((v) => v.box >= 3).length;
     return `<h1>Từ vựng công sở</h1><div class="card"><div class="grid"><div><div class="big">${dueN}</div><div class="mut">thẻ đến hạn ôn</div></div><div><div class="big">${newN}</div><div class="mut">từ chưa học</div></div><div><div class="big">${known}</div><div class="mut">từ đã thuộc (hộp ≥3)</div></div></div>
     <p class="mut">Mỗi ngày học tối đa 10 từ mới + ôn các thẻ đến hạn theo lịch lặp lại ngắt quãng (1–2–4–7–15 ngày).</p><button data-act="vocab">Bắt đầu học thẻ</button></div>
-    <div class="card"><h2>Danh sách từ</h2><table><tr><th>Từ</th><th>Nghĩa</th><th>Hộp</th></tr>${all.map((c) => `<tr><td>${esc(c.w)} <span class="mut">${esc(c.pos)}</span></td><td>${esc(c.vi)}</td><td>${S.vocab[c.w] ? S.vocab[c.w].box : "–"}</td></tr>`).join("")}</table></div>`;
+    <div class="card"><h2>Danh sách từ</h2><table><tr><th>Từ</th><th>Nghĩa</th><th>Họ từ</th><th>Hộp</th></tr>${all.map((c) => `<tr><td>${esc(c.w)} <span class="mut">${esc(c.pos)}</span></td><td>${esc(c.vi)}</td><td>${c.fam.map((x) => `<span class="chip ${x.pos}">${x.pos}</span>${esc(x.f)} `).join("")}</td><td>${S.vocab[c.w] ? S.vocab[c.w].box : "–"}</td></tr>`).join("")}</table></div>`;
   },
   errors() {
     const ids = Object.keys(S.err), units = allUnits(), byQ = {}; units.forEach((u) => u.qs.forEach((q) => (byQ[q.id] = { u, q })));
@@ -281,12 +319,14 @@ const views = {
     <div class="card"><h2>Lịch sử</h2>${S.mocks.length ? `<table><tr><th>Ngày</th><th>Listening ≈</th><th>Reading ≈</th><th>Tổng ≈</th></tr>${S.mocks.map((m) => `<tr><td>${esc(m.date)}</td><td>${m.L.est} (${m.L.c}/${m.L.n})</td><td>${m.R.est} (${m.R.c}/${m.R.n})</td><td><b>${m.total}</b></td></tr>`).join("")}</table>` : `<p class="mut">Chưa có.</p>`}
     <p class="mut">Điểm quy đổi chỉ mang tính tham khảo. Để đo chính xác hãy làm đề thi thử chính thức (ETS) vào các ngày mốc.</p></div>`;
   },
-  tips() { return `<h1>Mẹo theo Part</h1>${TIPS.map((x) => `<div class="card"><h2>${esc(x.t)}</h2><ul class="t">${x.i.map((i) => `<li>${esc(i)}</li>`).join("")}</ul></div>`).join("")}`; },
+  tips() { return `<h1>Mẹo theo Part</h1><div class="card"><h2>Nhận dạng từ loại nhanh (Part 5)</h2><p>${esc(SUFFIX_HINT)}</p></div>${TIPS.map((x) => `<div class="card"><h2>${esc(x.t)}</h2><ul class="t">${x.i.map((i) => `<li>${esc(i)}</li>`).join("")}</ul></div>`).join("")}`; },
   settings() {
     const opt = (sel) => `<option value="">Tự động</option>${voices.map((v) => `<option ${v.name === sel ? "selected" : ""} value="${esc(v.name)}">${esc(v.name)} (${esc(v.lang)})</option>`).join("")}`;
     return `<h1>Cài đặt</h1>
     <div class="card"><h2>Lộ trình</h2><label>Ngày bắt đầu: <input type="date" id="st" value="${esc(S.start)}"></label> <button class="sec" data-act="setstart">Lưu</button></div>
-    <div class="card"><h2>Giọng đọc (Listening)</h2><p class="mut">Công cụ dùng giọng đọc có sẵn của trình duyệt (Chrome/Edge cho kết quả tốt nhất). Không cần file audio.</p>
+    <div class="card"><h2>Giọng đọc (Listening)</h2><p class="mut">${voices.filter((v) => NEURAL.test(v.name)).length ? `Đã phát hiện ${voices.filter((v) => NEURAL.test(v.name)).length} giọng neural (tự nhiên) – tool tự ưu tiên các giọng này.` : "Chưa thấy giọng neural. Dùng <b>Microsoft Edge</b> để có các giọng “Microsoft … Online (Natural)” (Aria, Jenny, Guy, Ryan, Sonia…) nghe gần như người thật, miễn phí."}</p>
+      <p><label><input type="checkbox" id="accents" ${S.set.accents ? "checked" : ""}> Xoay vòng giọng Mỹ / Anh / Úc / Canada như đề TOEIC thật</label></p>
+      <p><label><input type="checkbox" id="usefiles" ${S.set.useFiles ? "checked" : ""}> Ưu tiên file ghi âm thật trong thư mục <code>audio/</code> (Part 3/4) nếu có</label></p>
       <p><label>Tốc độ: <input type="range" id="rate" min="0.6" max="1.3" step="0.05" value="${S.set.rate}"> <span id="rv">${S.set.rate}</span></label></p>
       <p><label>Giọng nam: <select id="vm">${opt(S.set.vM)}</select></label></p><p><label>Giọng nữ: <select id="vw">${opt(S.set.vW)}</select></label></p>
       <p><label><input type="checkbox" id="once" ${S.set.once ? "checked" : ""}> Chỉ nghe 1 lần cả khi luyện tập (giống thi thật)</label></p>
@@ -316,7 +356,7 @@ const actions = {
   vocab: () => startVocab(),
   mock: () => startMock(),
   setstart: () => { const v = $("#st").value; if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) { toast("Ngày không hợp lệ."); return; } S.start = v; save(); toast("Đã lưu ngày bắt đầu."); },
-  testvoice: () => { S.set.vM = $("#vm").value; S.set.vW = $("#vw").value; speak([{ t: "Good morning. The meeting has been moved to Thursday.", v: "W" }, { t: "Thank you. I will update the schedule.", v: "M" }]); },
+  testvoice: () => { S.set.vM = $("#vm").value; S.set.vW = $("#vw").value; const ac = pickAccent(); speak([{ t: "Good morning. The meeting has been moved to Thursday.", v: "W" }, { t: "Thank you. I will update the schedule.", v: "M" }], undefined, ac); if (ac) toast("Giọng " + ACCENTS[ac]); },
   export: () => download(`toeic30-tien-do-${today()}.json`, JSON.stringify(S, null, 1)),
   reset: () => { if (confirm("Xóa toàn bộ tiến độ và dữ liệu đã nhập? Không thể hoàn tác.")) { S = def(); save(); toast("Đã xóa."); route(); } },
   addcustom: () => {
@@ -334,6 +374,8 @@ document.addEventListener("change", (e) => {
   if (e.target.id === "vm") { S.set.vM = e.target.value; save(); }
   if (e.target.id === "vw") { S.set.vW = e.target.value; save(); }
   if (e.target.id === "once") { S.set.once = e.target.checked; save(); }
+  if (e.target.id === "accents") { S.set.accents = e.target.checked; save(); }
+  if (e.target.id === "usefiles") { S.set.useFiles = e.target.checked; save(); }
   if (e.target.id === "imp") {
     const f = e.target.files[0]; if (!f) return;
     const r = new FileReader();

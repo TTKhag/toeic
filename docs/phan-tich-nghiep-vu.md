@@ -45,6 +45,8 @@
 | FR-12 | Xuất/nhập tiến độ JSON; xóa dữ liệu có xác nhận | Nhập file sai định dạng → báo lỗi, không ghi đè |
 | FR-13 | Nhập thêm từ vựng, câu Part 2, Part 5 bằng JSON | JSON sai → báo lỗi; dòng sai cấu trúc bị bỏ qua |
 | FR-14 | Mẹo chiến lược theo Part | Có trang tĩnh |
+| FR-15 | Thẻ từ vựng hiển thị họ từ (n/v/adj/adv) kèm nghĩa và nút nghe từng dạng; từ khóa chính được tô nổi bật | Mở mặt sau thẻ thấy đủ các dạng; từ không có họ từ rõ ràng thì bỏ qua |
+| FR-16 | Chất lượng giọng nghe: ưu tiên giọng neural, xoay vòng accent Mỹ/Anh/Úc/Canada, ưu tiên file ghi âm thật `audio/p34-<n>.mp3` nếu có | Không có file/giọng neural vẫn phát được bằng giọng mặc định, không báo lỗi |
 
 ## 5. Quy tắc nghiệp vụ
 - **BR-01** Mỗi ngày tối đa 10 từ mới; thẻ đến hạn ôn tối đa 25/phiên.
@@ -111,7 +113,7 @@ erDiagram
 | Rủi ro | Giảm thiểu |
 |---|---|
 | Kho câu hỏi còn nhỏ (101 từ, 24 Part 2, 8 bộ Part 3/4, 40 Part 5, 6 bài Part 7) → lặp lại | Bổ sung thêm theo đợt qua JSON; kết hợp đề ETS chính thức |
-| TTS không giống giọng thi thật (Mỹ/Anh/Úc/Canada) | Nghe thêm podcast/video tiếng Anh; đổi giọng trong Cài đặt |
+| TTS không giống giọng thi thật | Dùng Edge (giọng Natural), xoay accent, thêm file ghi âm thật vào `audio/`, nghe thêm podcast/video tiếng Anh |
 | Điểm ước lượng lệch điểm thật | Gắn nhãn "tham khảo"; đối chiếu với đề ETS thật |
 | Mất dữ liệu khi xóa cache | Xuất JSON định kỳ |
 | Không đủ thời gian học | Ưu tiên Part 2 → Part 5 → Part 3 → Part 7 |
